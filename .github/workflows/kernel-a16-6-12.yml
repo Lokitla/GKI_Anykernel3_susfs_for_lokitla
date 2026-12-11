@@ -255,7 +255,7 @@ on:
         type: string
         default: "关闭"
 jobs:
-  # 矩阵改由 .github/workflows/config/matrix.json 生成。
+  # 矩阵改由 config/matrix.json 生成。
   # 自动更新走 auto（6.12 不在其中，故为空、行为等同跳过）；
   # 手动触发走 full（23/30/38/58）。
   prepare-matrix:

@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MATRIX_FILE = ROOT / ".github" / "workflows" / "config" / "matrix.json"
+MATRIX_FILE = ROOT / "config" / "matrix.json"
 DATA_FILES = {
     "android12-5.10": "android12/5.10.json",
     "android13-5.15": "android13/5.15.json",

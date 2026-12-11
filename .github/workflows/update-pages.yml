@@ -16,9 +16,6 @@ on:
 
 permissions:
   contents: write
-  # matrix.json 位于 .github/workflows/config/ 下，bot 提交它需要 workflows 权限，
-  # 否则 push 被拒：refusing to allow a GitHub App to create or update workflow
-  workflows: write
   pages: write
   id-token: write
 
@@ -65,7 +62,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/ .github/workflows/config/matrix.json
+          git add data/ config/matrix.json
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No data changes to commit."

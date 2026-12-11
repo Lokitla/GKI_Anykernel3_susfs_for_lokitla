@@ -16,7 +16,7 @@
 #
 # 关于默认范围：默认跑「全部版本」，即 5.10 / 5.15 / 6.1 / 6.6 的维护矩阵。
 #
-# 矩阵不在 workflow 里硬编码，由 .github/workflows/config/matrix.json 维护：
+# 矩阵不在 workflow 里硬编码，由 config/matrix.json 维护：
 #   auto —— 自动更新用（本 workflow → main.yml），共 19 个组合：
 #           5.10 : 136, 198, 209, 236, X(LTS)
 #           5.15 : 74, 123, 148, 170, 178, 180

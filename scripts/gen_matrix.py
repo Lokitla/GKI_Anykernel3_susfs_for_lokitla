@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""从 .github/workflows/config/matrix.json 生成构建矩阵。
+"""从 config/matrix.json 生成构建矩阵。
 
 两种模式：
   auto —— 自动更新（Auto_Trigger → main.yml）使用的裁剪矩阵，19 组合。
@@ -18,7 +18,7 @@ import os
 import sys
 from pathlib import Path
 
-MATRIX_PATH = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "config" / "matrix.json"
+MATRIX_PATH = Path(__file__).resolve().parent.parent / "config" / "matrix.json"
 MODES = ("auto", "full")
 
 _SUB_ORDER = lambda s: (9999 if s == "X" else int(s), s)  # noqa: E731  X(LTS) 排最后
