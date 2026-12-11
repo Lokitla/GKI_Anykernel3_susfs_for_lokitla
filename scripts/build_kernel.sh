@@ -1493,6 +1493,29 @@ stage_add_kernelsu() {
           sed -i "s/\bVERSION_BASE[[:space:]]*:=[[:space:]]*[0-9][0-9]*/VERSION_BASE    := 40000/" KernelSU/kernel/Makefile
           sed -i "s/\bVERSION_OFFSET[[:space:]]*:=[[:space:]]*[0-9][0-9]*/VERSION_OFFSET  := 2815/" KernelSU/kernel/Makefile
         fi
+        # 新版 builtin 把版本定义拆到 kernel/kbuild-config/version.mk
+        # （移植自 zzh20188/GKI_KernelSU_SUSFS 3a23591）：DKSU_VERSION 若在
+        # version.mk 里定义，只改 Kbuild/Makefile 会漏掉它，版本号对齐失效。
+        if [ -f "KernelSU/kernel/kbuild-config/version.mk" ]; then
+          sed -i "s/\bDKSU_VERSION=[0-9][0-9]*/DKSU_VERSION=${KSU_VERSION}/" KernelSU/kernel/kbuild-config/version.mk
+        fi
+
+        # builtin unity 构建的 C 标准钉住 gnu11（移植自
+        # LingLuo17/AnyKernel3 1eebc9b）：cflags.mk 在 Clang 19+ 会给
+        # core/init.o 追加 -std=gnu23/-std=gnu2y，C23 原生 bool 与内核其余
+        # gnu11 对象的 typedef _Bool bool 在 BTF 去重时无法合并，触发
+        # resolve_btfids --fatal_warnings 失败。移除 gnu17/gnu23/gnu2y 行
+        # 保持与内核一致；文件或行不存在时（旧版 builtin）自然跳过。
+        SUKISU_CFLAGS_MK="KernelSU/kernel/kbuild-config/cflags.mk"
+        if [ -f "$SUKISU_CFLAGS_MK" ] \
+          && grep -qE '^[[:space:]]*CFLAGS_core/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)' "$SUKISU_CFLAGS_MK"; then
+          sed -i -E '/^[[:space:]]*CFLAGS_core\/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)/d' "$SUKISU_CFLAGS_MK"
+          if grep -qE '^[[:space:]]*CFLAGS_core/init\.o[[:space:]]*\+=[[:space:]]*\$\(call cc-option,[[:space:]]*-std=gnu(17|2[3xy])\)' "$SUKISU_CFLAGS_MK"; then
+            echo "::error::$SUKISU_CFLAGS_MK 仍残留 gnu17/gnu23/gnu2y 标准行，BTF 重复类型 ID 风险未解除"
+            return 1
+          fi
+          echo "已将 SukiSU unity 对象 C 标准限制为 gnu11（避免 C23 bool 触发 BTF 重复类型 ID）"
+        fi
       fi
       ;;
     "BakaSU")
@@ -1869,14 +1892,21 @@ stage_config_sukisu_manager() {
   log_stage "config_sukisu_manager" "配置 SukiSU 管理器信息"
   local _pwd="$PWD"
   cd "${KERNEL_ROOT}"/KernelSU
-  KBUILD_FILE="./kernel/Kbuild"
-  CUSTOM_TAG="${MANAGER_STR:-}"
-
-  if [ ! -f "$KBUILD_FILE" ]; then
-    echo "未找到 $KBUILD_FILE，跳过 SukiSU 版本标识定制"
+  # 新版 builtin 将版本定义拆到 version.mk，其他布局仍使用 Kbuild 或
+  # Makefile（移植自 zzh20188/GKI_KernelSU_SUSFS 3a23591）。只认 Kbuild
+  # 会在新版 builtin 上静默跳过版本标识定制。
+  if [ -f "./kernel/kbuild-config/version.mk" ]; then
+    KBUILD_FILE="./kernel/kbuild-config/version.mk"
+  elif [ -f "./kernel/Kbuild" ]; then
+    KBUILD_FILE="./kernel/Kbuild"
+  elif [ -f "./kernel/Makefile" ]; then
+    KBUILD_FILE="./kernel/Makefile"
+  else
+    echo "未找到 SukiSU 构建文件（version.mk/Kbuild/Makefile），跳过版本标识定制"
     cd "$_pwd"
     return 0
   fi
+  CUSTOM_TAG="${MANAGER_STR:-}"
 
   GIT_HASH=$(git rev-parse --short=8 HEAD)
   # BRANCH 是纯 ref（分支名或 40/64 位 commit），不再是 "-s builtin" 这种带前缀的旧格式
@@ -1910,6 +1940,12 @@ stage_config_sukisu_manager() {
       in_block = 0
       next
     }
+    /^[[:space:]]*KSU_VERSION_FULL[[:space:]]*:=/ {
+      # version.mk 形态：KSU_VERSION_FULL := v$1-... 直接赋值，无 define 块
+      print "KSU_VERSION_FULL := " body
+      replaced = 1
+      next
+    }
     !in_block {
       print
     }
@@ -1919,7 +1955,7 @@ stage_config_sukisu_manager() {
       }
     }
   ' "$KBUILD_FILE" > "${KBUILD_FILE}.tmp"; then
-    echo "::warning::$KBUILD_FILE 中未找到 define get_ksu_version_full，跳过 SukiSU 版本标识定制"
+    echo "::warning::$KBUILD_FILE 中未找到 define get_ksu_version_full 或 KSU_VERSION_FULL 赋值，跳过 SukiSU 版本标识定制"
     rm -f "${KBUILD_FILE}.tmp"
     cd "$_pwd"
     return 0
