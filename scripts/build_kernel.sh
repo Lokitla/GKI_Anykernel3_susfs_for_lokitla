@@ -3419,6 +3419,17 @@ stage_config_net_enhance() {
   ensure_net_cfg "CONFIG_IP6_NF_NAT=y"
   ensure_net_cfg "CONFIG_IP6_NF_TARGET_MASQUERADE=y"
 
+  # REJECT 目标（移植自 LingLuo17/AnyKernel3 0368589 的网络增强兼容
+  # 部分，其来源为 zzh20188/GKI_KernelSU_SUSFS 9f43ce4）：此前只在
+  # Droidspaces 阶段按存在性启用，单独开网络优化时 iptables REJECT
+  # 规则会因缺目标而失败。ensure_net_cfg 只写 defconfig 行，符号不存在
+  # 的版本由 verify 阶段核对，不在这里按版本分支。
+  # 该提交的 BBRv3 LTS 补丁与 5.10 IP_SET_MAX 源码改写不移植：本仓库
+  # 网络增强走基线 BBR（无 BBRv3 补丁），IP_SET_MAX=65534 在 Kconfig
+  # range 内已由 ensure_net_cfg 写入并校验（见上方注释）。
+  ensure_net_cfg "CONFIG_IP_NF_TARGET_REJECT=y"
+  ensure_net_cfg "CONFIG_IP6_NF_TARGET_REJECT=y"
+
   # 附加拥塞算法：理由见 ensure_net_cfg 上方注释，必须 =y
   ensure_net_cfg "CONFIG_TCP_CONG_BIC=y"
   ensure_net_cfg "CONFIG_TCP_CONG_CUBIC=y"
