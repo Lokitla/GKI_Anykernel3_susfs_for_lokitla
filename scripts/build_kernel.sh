@@ -3636,6 +3636,22 @@ stage_config_susfs() {
   LINES_BEFORE=$(wc -l < "$DEFCONFIG")
   printf '%s\n' "${SUSFS_CONFIG_OPTIONS[@]}" >> "$DEFCONFIG"
 
+  # SUSFS priority UID 过滤（移植自 zzh20188/GKI_KernelSU_SUSFS
+  # 1a21fe8 + 1dd34d5）：只有驱动 Kconfig 真的声明了
+  # KSU_SUSFS_PRIORITY_UID_FILTER 才写 defconfig，BakaSU 与部分旧变体
+  # 未声明，硬写会被 Bazel 配置校验拒绝。补丁侧的开关归一化
+  # （normalize_priority_uid_filter_guard）与这里不冲突：归一化管补丁
+  # 预处理门控，这里管驱动侧功能开关。先清掉已有行保证重跑幂等。
+  sed -i '/^[[:space:]]*CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=/d; /^[[:space:]]*# CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER is not set$/d' "$DEFCONFIG"
+  KSU_KCONFIG="${KERNEL_ROOT}/KernelSU/kernel/Kconfig"
+  if [ -f "$KSU_KCONFIG" ] \
+    && grep -qE '^[[:space:]]*(menuconfig|config)[[:space:]]+KSU_SUSFS_PRIORITY_UID_FILTER([[:space:]]|$)' "$KSU_KCONFIG"; then
+    echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> "$DEFCONFIG"
+    echo "已启用 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER（驱动 Kconfig 已声明）"
+  else
+    echo "当前 KernelSU 未声明 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER，跳过该选项"
+  fi
+
   # 把本步实际追加的行导出为配置片段，随 SUSFS 集成补丁一起分发
   if [ "$SUSFS_PATCH_EXPORT" = "true" ] && [ -d "$WORKSPACE/susfs-patch" ]; then
     tail -n +$((LINES_BEFORE + 1)) "$DEFCONFIG" > "$WORKSPACE/susfs-patch/susfs.config"
@@ -3694,6 +3710,19 @@ stage_config_kernel_name() {
     sed -i '/^[[:space:]]*"protected_exports_list"[[:space:]]*:[[:space:]]*"android\/abi_gki_protected_exports_aarch64",$/d' ./common/BUILD.bazel
     sed -i '/kmi_symbol_list_strict_mode/d' ./common/BUILD.bazel
     rm -rf ./common/android/abi_gki_protected_exports_*
+    # 6.12 起受保护符号改由 protected_module_names_list 在编译期生成，
+    # 只删静态 abi_gki_protected_exports 文件在 6.12 上是空操作：
+    # system_dlkm 中原厂签名的 GKI 模块（rfkill、bluetooth、cfg80211 等）
+    # 会被以 exports protected symbol 拒绝加载，WiFi/蓝牙失效。
+    # 标签前缀各分支不一致（gki_aarch64_ / microdroid_aarch64_），按后缀
+    # 匹配；删后仍有残留即 fail-closed（移植自
+    # zzh20188/GKI_KernelSU_SUSFS 6ecfe16）。
+    sed -i '/^[[:space:]]*protected_module_names_list[[:space:]]*=[[:space:]]*":[A-Za-z0-9_]*_protected_module_names",$/d' ./common/BUILD.bazel
+    if grep -q 'protected_module_names_list' ./common/BUILD.bazel; then
+      echo "::error::BUILD.bazel 中仍残留 protected_module_names_list，受保护模块限制未解除"
+      grep -n 'protected_module_names_list' ./common/BUILD.bazel
+      return 1
+    fi
     sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" ./build/kernel/kleaf/impl/stamp.bzl
   fi
 
