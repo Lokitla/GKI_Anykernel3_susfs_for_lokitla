@@ -759,6 +759,83 @@ PYEOF
 fi
 
 
+# ---- SELinux sandbox uid 收窄与 access seqno 固定（移植自
+# LingLuo17/AnyKernel3 1099c03 与 48afab8）----
+# ==================== SUSFS：SELinux 钩子不再拦截 sandbox uid ====================
+# 背景：susfs4ksu 主补丁的 SELinux 钩子条件写成 current_uid().val >= 10000，
+#   把 Android 的 isolated / webview sandbox（90000~99999，WebView 渲染进程是
+#   99000+）也纳入拦截。zygote 创建渲染进程时用 setcontext 设定 sandbox 域，
+#   一旦走 SUSFS 的伪装策略校验就返回 EINVAL（bugreport 实测：
+#   "selinux_android_setcontext: Error setting context for app with uid 99000 ...
+#   Invalid argument"），渲染进程直接 abort → 管理器里的模块 WebUI 白屏。
+# 处理：把拦截范围收窄到普通应用 uid（10000~89999），sandbox 进程一律走原生
+#   selinux_setprocattr / sel_write_context；检测软件都在 10xxx，隐藏不受影响。
+for f in security/selinux/hooks.c security/selinux/selinuxfs.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'current_uid()\.val < 90000' "$f"; then
+    echo "$f: SELinux 钩子已排除 sandbox uid，跳过"
+    continue
+  fi
+  n=$(grep -c 'current_uid()\.val >= 10000' "$f" 2>/dev/null || true)
+  if [ "${n:-0}" -gt 0 ]; then
+    sed -i 's/current_uid()\.val >= 10000/current_uid().val >= 10000 \&\& current_uid().val < 90000/g' "$f"
+    echo "$f: SELinux 钩子已排除 sandbox uid（$n 处）"
+  fi
+done
+
+# 守护：上游 2026-11-14/15 起把 SELinux 钩子抽成 handle_selinux_* 分发函数并
+# 注册进 selinux_hooks[]（同时保留旧的内联形态），门控条件写法有
+#   likely(current_uid().val >= 10000 && ksu_selinux_hide_running)
+#   (likely(...))、多行 && 续行 等多种变体；未来还可能改用 AID_APP_START 别名。
+# 上面 sed 按字面 "current_uid().val >= 10000" 全局替换，正常应全部命中；
+# 若上游再改写法导致漏网，sandbox uid（90000~99999）会被 SELinux 隐藏钩子
+# 拦截，WebView 渲染进程 setcontext 失败、模块 WebUI 白屏。
+# 这里按 SELinux 语义断言：文件里凡出现 ksu_selinux_hide_running 门控，必须
+# 同时存在 < 90000 收窄；否则立即报错，避免静默退化。
+for f in security/selinux/hooks.c security/selinux/selinuxfs.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'ksu_selinux_hide_running' "$f" \
+    && ! grep -q 'current_uid()\.val < 90000' "$f"; then
+    echo "::error::$f 存在 SELinux 隐藏门（ksu_selinux_hide_running）但未收窄 sandbox uid（< 90000），上游写法已变化，请人工核对"
+    exit 1
+  fi
+done
+
+
+# SUSFS 隐藏路径用自己的 AV 判定辅助函数。把上报的 seqno 固定为 1，
+# 避免 /selinux/access 泄漏真实策略代际；不改内核自身的 avd_init()。
+for f in security/selinux/ss/services.c security/selinux/hooks.c; do
+  [ -f "$f" ] || continue
+  if grep -q 'void susfs_security_compute_av_user' "$f" \
+    && ! grep -q 'avd->seqno = 1;' "$f"; then
+    python3 - "$f" <<'PYEOF'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8", errors="surrogateescape") as f:
+    text = f.read()
+
+match = re.search(r"void susfs_security_compute_av_user\(", text)
+if not match:
+    raise SystemExit("SUSFS AV helper not found")
+end = text.find("\n}\n", match.start())
+if end < 0:
+    raise SystemExit("SUSFS AV helper is incomplete")
+body = text[match.start():end]
+needle = "\tavd_init(policy, avd);"
+if body.count(needle) != 1:
+    raise SystemExit("unexpected SUSFS AV initialization")
+body = body.replace(needle, needle + "\n\tavd->seqno = 1;", 1)
+text = text[:match.start()] + body + text[end:]
+with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write(text)
+PYEOF
+    echo "$f: SUSFS access 结果已固定上报 SELinux seqno 1"
+  fi
+done
+
+
 # 为尚未提供 SU 会话 FD 接口的 SukiSU/BakaSU 恢复旧版 exec hook 行为
 EXEC_HELPER=""
 if [[ "$KSU_VARIANT" == SukiSU* || "$KSU_VARIANT" == "BakaSU" ]]; then
