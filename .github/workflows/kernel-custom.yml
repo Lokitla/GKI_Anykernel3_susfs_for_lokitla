@@ -41,7 +41,7 @@ on:
         description: "KPM 模块支持（仅 SukiSU 系 + 内核 ≤ 6.1 真正生效，BakaSU/FinaSU 不提供 KPM）"
         required: true
         type: choice
-        default: "patched (开启并修补)"
+        default: "disabled (关闭)"
         options:
           - "disabled (关闭)"
           - "enabled (开启)"
@@ -79,7 +79,7 @@ on:
         description: "构建目标：子版本代号（236）或日期（2022-01），逗号分隔多个；构建范围非「指定版本」时忽略"
         required: true
         type: string
-        default: "66"
+        default: "236"
       version:
         description: "自定义版本名 (可选)"
         required: false
@@ -105,7 +105,7 @@ on:
         description: "启用 Re-Kernel 驱动"
         required: false
         type: boolean
-        default: false
+        default: true
       use_nomount:
         description: "启用 NoMount 挂载元模块"
         required: false

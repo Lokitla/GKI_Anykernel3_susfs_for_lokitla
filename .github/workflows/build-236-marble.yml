@@ -4,7 +4,7 @@ name: 自用构建-5.10.236（BakaSU / marble）
 # 【自用】参数全写死，不带任何 inputs，触发即跑固定配置。
 #   适配机型：Redmi Note 12 Turbo（代号 marble），android12 / 5.10.236。
 #   启用项：
-#     - BakaSU + SUSFS（一并导出补丁）
+#     - BakaSU（不启用 SUSFS）
 #     - zram（LZ4KD）
 #     - 网络增强：IPSet 全类型 + BBR + FQ/FQ_CODEL + IPv6 NAT + 附加拥塞算法
 #     - Re-Kernel（rek）启用
@@ -89,20 +89,20 @@ jobs:
       build_time: "Tue Oct 21 03:03:12 UTC 2025"
       use_zram: true
       use_bbg: false
-      use_kpm: "patched (开启并修补)"
+      use_kpm: "disabled (关闭)"
       use_rekernel: true
       use_net_enhance: true
       use_nomount: true
       cve_2026_43499_patch: false
       skip_incompatible: false
-      enable_susfs: true
-      export_susfs_patches: true
+      enable_susfs: false
+      export_susfs_patches: false
       supp_op: false
       droidspaces: "不启用"
       droidspaces_ntsync: false
       artifact_upload_mode: "上传全部"
       send_telegram: false
-      use_release_cache: false
+      use_release_cache: true
       manager_commit: ""
 
   get-ksu-manager:
