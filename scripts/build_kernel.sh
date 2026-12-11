@@ -1430,13 +1430,45 @@ stage_add_kernelsu() {
       '(^|[[:space:]])sh[[:space:]]|#!/|KernelSU|setup' || return 1
   }
 
+  # setup.sh 内部自己 git clone KernelSU 仓库，clone_with_retry 管不到它：
+  # 克隆中途连接被重置（curl 56 / early EOF）时 setup.sh 直接以非零退出，
+  # 整个构建就此结束。beta 验证构建已连续两次死在这一步（克隆 SukiSU）。
+  # 这里在调用层包一层重试，与 clone_with_retry 同一口径：
+  #   1. 每轮重试前清掉半成品 KernelSU 目录与 drivers/kernelsu 符号链接 ——
+  #      残留目录会让下一次 clone 直接报 "destination path already exists"；
+  #   2. 递增等待 15/30 秒并加 0~9 秒随机抖动，避免矩阵任务同秒一起重试；
+  #   3. 用尽 3 次后原样报错返回，不掩盖真实失败原因。
+  # 用法: run_ksu_setup <变体标签>（setup.sh 已下载到 /tmp/ksu_setup.sh）
+  run_ksu_setup() {
+    local label="$1" attempt delay rc=1
+    for attempt in 1 2 3; do
+      echo "执行 ${label} setup.sh（第 ${attempt}/3 次）..."
+      if bash -s "$BRANCH" < /tmp/ksu_setup.sh; then
+        return 0
+      else
+        rc=$?
+      fi
+      rm -rf -- KernelSU || return 1
+      if [ -L "common/drivers/kernelsu" ]; then
+        rm -f -- "common/drivers/kernelsu" || return 1
+      fi
+      if [ "$attempt" -lt 3 ]; then
+        delay=$((15 * (1 << (attempt - 1)) + RANDOM % 10))
+        echo "::warning::${label} setup.sh 执行失败（退出码 ${rc}），${delay} 秒后重试"
+        sleep "$delay" || return 1
+      fi
+    done
+    echo "::error::${label} setup.sh 执行失败，已用尽 3 次尝试（退出码 ${rc}）"
+    return 1
+  }
+
   case "${KSU_VARIANT}" in
     "Official")
       echo "添加 KernelSU 官方版..."
       # 下载后显式校验再执行（不钉 commit，跟随上游 main 分支）
       KSU_SETUP="https://raw.githubusercontent.com/tiann/KernelSU/main/kernel/setup.sh"
       fetch_ksu_setup "$KSU_SETUP" "KernelSU 官方" || return 1
-      bash -s "$BRANCH" < /tmp/ksu_setup.sh || { echo "::error::KernelSU 官方 setup.sh 执行失败"; return 1; }
+      run_ksu_setup "KernelSU 官方" || return 1
 
       cd KernelSU
       KSU_GIT_VERSION=$(git rev-list --count HEAD)
@@ -1453,14 +1485,14 @@ stage_add_kernelsu() {
       # 下载后显式校验再执行（不钉 commit，跟随上游 dev 分支）
       KSU_SETUP="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/refs/heads/dev/kernel/setup.sh"
       fetch_ksu_setup "$KSU_SETUP" "KernelSU-Next" || return 1
-      bash -s "$BRANCH" < /tmp/ksu_setup.sh || { echo "::error::KernelSU-Next setup.sh 执行失败"; return 1; }
+      run_ksu_setup "KernelSU-Next" || return 1
       ;;
     "SukiSU")
       echo "添加 ${KSU_VARIANT}..."
       # 下载后显式校验再执行（不钉 commit，跟随上游 main 分支）
       KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
       fetch_ksu_setup "$KSU_SETUP" "SukiSU" || return 1
-      bash -s "$BRANCH" < /tmp/ksu_setup.sh || { echo "::error::SukiSU setup.sh 执行失败"; return 1; }
+      run_ksu_setup "SukiSU" || return 1
 
       # 版本号处理：以 main 分支提交数为基准，且直接沿用上游的计算口径。
       #
@@ -1523,7 +1555,7 @@ stage_add_kernelsu() {
       # 下载后显式校验再执行（默认跟随上游 main 分支）
       KSU_SETUP="https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh"
       fetch_ksu_setup "$KSU_SETUP" "BakaSU" || return 1
-      bash -s "$BRANCH" < /tmp/ksu_setup.sh || { echo "::error::BakaSU setup.sh 执行失败"; return 1; }
+      run_ksu_setup "BakaSU" || return 1
 
       # [对齐] 内核侧 KernelSU 检出到所选官方 Manager 构建的同一提交
       #（Kbuild 以 30700 + git 提交数 计算版本，与官方管理器 versionCode 同源同值），
@@ -1574,7 +1606,7 @@ stage_add_kernelsu() {
           export KSU_CERT_SIZE KSU_CERT_HASH
         fi
       fi
-      git clone --depth 1 https://github.com/LyraVoid/FinaSU.git KernelSU || {
+      clone_with_retry https://github.com/LyraVoid/FinaSU.git KernelSU --depth 1 || {
         echo "::error::克隆 FinaSU 失败"; return 1;
       }
       if [ -n "${KSU_COMMIT:-}" ]; then
@@ -1648,7 +1680,7 @@ stage_add_kernelsu() {
       # 下载后显式校验再执行（不钉 commit，跟随上游 main 分支）
       KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
       fetch_ksu_setup "$KSU_SETUP" "SukiSU" || return 1
-      bash -s "$BRANCH" < /tmp/ksu_setup.sh || { echo "::error::SukiSU setup.sh 执行失败"; return 1; }
+      run_ksu_setup "SukiSU" || return 1
       ;;
   esac
 
