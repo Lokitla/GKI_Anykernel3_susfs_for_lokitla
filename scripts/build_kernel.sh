@@ -1444,6 +1444,8 @@ stage_add_kernelsu() {
   # 退出，后面的分支自检随即判「分支未生效」整轮失败（beta 验证构建
   # run 48813273898 即死于此）。这里在 setup 成功后立即复核：HEAD 与
   # BRANCH 不符就按 BRANCH 单独拉取再检出，拉不到按本轮失败处理，
+  # 按 SHA 拉取还可能被服务端拒绝（upload-pack: not our ref，run 48822160562），
+  # 此时改拉全历史与全部远端分支再检出。
   # 由 run_ksu_setup 的重试兜底，用尽仍 fail-closed。
   # 补救必须在各变体的版本对齐等后续改动之前完成，避免 checkout
   # 冲掉或误带已修改的文件；后面的分支自检仍是最终防线，不因补救而放宽。
@@ -1457,7 +1459,29 @@ stage_add_kernelsu() {
     fi
     echo "::warning::KernelSU 未检出期望值 $BRANCH（实际分支=$actual_branch HEAD=$actual_head），尝试按期望值拉取后检出"
     if [[ "$BRANCH" =~ ^[0-9a-fA-F]{40}$ || "$BRANCH" =~ ^[0-9a-fA-F]{64}$ ]]; then
-      git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" || return 1
+      # 按 SHA 拉取要求服务端放行任意 SHA 的 want（uploadpack.allowAnySHA1InWant），
+      # GitHub 默认不放行未被 ref 直接指向的 SHA：beta 验证构建 run 48822160562
+      # 即在此报 "upload-pack: not our ref"。钉住提交本身仍是上游分支的祖先
+      # （SukiSU-Ultra/SukiSU-Ultra 的 builtin 分支），只是不在浅克隆的历史里。
+      # 补救按「先便宜后昂贵」分三级，任一级拿到对象即可检出：
+      #   1. 按 SHA 浅拉取（服务端放行时最快）；
+      #   2. 解除浅克隆限制拉全历史；
+      #   3. 拉全部远端分支 ref（钉住提交挂在默认分支之外的分支上时，只
+      #      unshallow 默认分支仍拿不到，必须把其他分支一并拉下来）。
+      # 三级后仍无该提交对象即判定不可达，按本轮失败处理，绝不带着错误分支继续。
+      if ! git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH"; then
+        echo "::warning::按 SHA 拉取 $BRANCH 失败，改走全历史补救（unshallow + 全部远端分支）"
+        if [ "$(git -C KernelSU rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+          git -C KernelSU fetch --unshallow --no-tags origin || return 1
+        fi
+        if ! git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null; then
+          git -C KernelSU fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*' || return 1
+        fi
+        git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null || {
+          echo "::error::期望提交 $BRANCH 在上游仓库中不可达（全历史补救后仍无此对象），拒绝继续"
+          return 1
+        }
+      fi
       git -C KernelSU checkout --detach "$BRANCH" || return 1
     else
       git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" || return 1
