@@ -1328,6 +1328,9 @@ stage_resolve_ksu_branch() {
   # 阶段硬红（run 43015190312 / 43015207651），且 main 分支同位置代码正确。
   # 钉到最后一个可编译的 builtin 提交 1cfa57340（v4.3.0-r2）；上游修好后把
   # 这里的 SHA 换掉即可，临时想跟 HEAD 就显式传 SUKISU_COMMIT 覆盖。
+  # 上游已改名 SukiSU-Nova/SukiSU-Nova，钉住提交在其 builtin 分支上仍可达；
+  # 2026-12-12 复核：当前 builtin HEAD 的 rules.c 两处笔误均已修复，是否把
+  # 钉住更新到 HEAD 由维护者决定，这里保持已知可编译的钉住不变。
   if [ "$variant_input" = "SukiSU" ] && [ -z "$SUKISU_COMMIT" ] && [ -z "$PINNED_COMMIT" ]; then
     BRANCH="1cfa57340590971cba7521ed536da8ebbedc5f0a"
     echo "SukiSU 钉住提交: 1cfa57340（builtin HEAD 850149efa 的 rules.c 有上游笔误，待其修复）"
@@ -1444,8 +1447,10 @@ stage_add_kernelsu() {
   # 退出，后面的分支自检随即判「分支未生效」整轮失败（beta 验证构建
   # run 48813273898 即死于此）。这里在 setup 成功后立即复核：HEAD 与
   # BRANCH 不符就按 BRANCH 单独拉取再检出，拉不到按本轮失败处理，
-  # 按 SHA 拉取还可能被服务端拒绝（upload-pack: not our ref，run 48822160562），
-  # 此时改拉全历史与全部远端分支再检出。
+  # 按 SHA 拉取还可能被服务端拒绝（upload-pack: not our ref，run 48822160562）；
+  # origin 也可能根本不是 GitHub 上游（SukiSU-Nova/SukiSU-Nova 的 setup.sh
+  # 克隆镜像站，镜像缺 builtin 提交，run 48836815678 补救约 2 秒快速失败）。
+  # 补救因此分三级并以直连 GitHub 上游拉取兜底，见函数内说明。
   # 由 run_ksu_setup 的重试兜底，用尽仍 fail-closed。
   # 补救必须在各变体的版本对齐等后续改动之前完成，避免 checkout
   # 冲掉或误带已修改的文件；后面的分支自检仍是最终防线，不因补救而放宽。
@@ -1462,29 +1467,59 @@ stage_add_kernelsu() {
       # 按 SHA 拉取要求服务端放行任意 SHA 的 want（uploadpack.allowAnySHA1InWant），
       # GitHub 默认不放行未被 ref 直接指向的 SHA：beta 验证构建 run 48822160562
       # 即在此报 "upload-pack: not our ref"。钉住提交本身仍是上游分支的祖先
-      # （SukiSU-Ultra/SukiSU-Ultra 的 builtin 分支），只是不在浅克隆的历史里。
+      # （SukiSU-Nova/SukiSU-Nova 的 builtin 分支），只是不在浅克隆的历史里。
       # 补救按「先便宜后昂贵」分三级，任一级拿到对象即可检出：
       #   1. 按 SHA 浅拉取（服务端放行时最快）；
       #   2. 解除浅克隆限制拉全历史；
       #   3. 拉全部远端分支 ref（钉住提交挂在默认分支之外的分支上时，只
       #      unshallow 默认分支仍拿不到，必须把其他分支一并拉下来）。
       # 三级后仍无该提交对象即判定不可达，按本轮失败处理，绝不带着错误分支继续。
-      if ! git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH"; then
-        echo "::warning::按 SHA 拉取 $BRANCH 失败，改走全历史补救（unshallow + 全部远端分支）"
-        if [ "$(git -C KernelSU rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
-          git -C KernelSU fetch --unshallow --no-tags origin || return 1
-        fi
-        if ! git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null; then
-          git -C KernelSU fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*' || return 1
-        fi
-        git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null || {
-          echo "::error::期望提交 $BRANCH 在上游仓库中不可达（全历史补救后仍无此对象），拒绝继续"
-          return 1
-        }
+      # origin 未必是 GitHub 上游：SukiSU-Nova/SukiSU-Nova 的 setup.sh 克隆的是
+      # 镜像站 git.zako.shirkneko.top:20004/shirkneko/SukiSU，该镜像没有 builtin
+      # 分支的钉住提交（beta 验证构建 run 48836815678：按 SHA 拉取报 not our ref，
+      # 全历史补救约 2 秒无输出快速失败，镜像克隆每轮约 24 分钟，三轮重试撞上
+      # build.yml 的 timeout-minutes: 60 被取消）。所以补救分三级、逐级回读
+      # 对象是否存在，前一级失败不直接判死刑，最后一级直连 GitHub 上游拉取：
+      #   1. 按 SHA 从 origin 拉取（服务端放行时最快）；
+      #   2. origin 全历史拉取（先把 fetch refspec 放宽到全部远端分支，
+      #      单分支浅克隆只 unshallow 默认分支仍拿不到其他分支的提交）；
+      #   3. 从 GitHub 上游 KSU_GITHUB_URL 拉取全部远端分支。
+      # 每级都打印 git 的真实输出，失败原因要能在日志里直接看到。
+      if ! git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null; then
+        echo "补救 1/3：按 SHA 从 origin 拉取 $BRANCH"
+        git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" \
+          || echo "::warning::按 SHA 拉取失败（见上方 git 输出），继续下一级补救"
       fi
+      if ! git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null; then
+        echo "补救 2/3：origin 全历史拉取（全部远端分支）"
+        git -C KernelSU config --replace-all remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' || true
+        if [ "$(git -C KernelSU rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
+          git -C KernelSU fetch --unshallow --no-tags origin \
+            || echo "::warning::origin unshallow 失败（见上方 git 输出），继续下一级补救"
+        fi
+        git -C KernelSU fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*' \
+          || echo "::warning::origin 全分支拉取失败（见上方 git 输出），继续下一级补救"
+      fi
+      if ! git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null && [ -n "${KSU_GITHUB_URL:-}" ]; then
+        echo "补救 3/3：从 GitHub 上游拉取全部远端分支：$KSU_GITHUB_URL"
+        git -C KernelSU fetch --no-tags "$KSU_GITHUB_URL" '+refs/heads/*:refs/remotes/github/*' \
+          || echo "::warning::GitHub 上游拉取失败（见上方 git 输出）"
+      fi
+      git -C KernelSU cat-file -e "${BRANCH}^{commit}" 2>/dev/null || {
+        echo "::error::期望提交 $BRANCH 不可达（origin 与 GitHub 上游补救后仍无此对象），拒绝继续"
+        return 1
+      }
       git -C KernelSU checkout --detach "$BRANCH" || return 1
     else
-      git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" || return 1
+      if ! git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH"; then
+        # origin 可能是缺分支的镜像（见上方 SHA 补救说明），回退 GitHub 上游。
+        if [ -n "${KSU_GITHUB_URL:-}" ]; then
+          echo "::warning::origin 拉取分支 $BRANCH 失败，改从 GitHub 上游拉取：$KSU_GITHUB_URL"
+          git -C KernelSU fetch --depth 1 --no-tags "$KSU_GITHUB_URL" "$BRANCH" || return 1
+        else
+          return 1
+        fi
+      fi
       git -C KernelSU checkout -B "$BRANCH" FETCH_HEAD || return 1
     fi
     # checkout 不动 drivers/kernelsu 软链本身，但补救后仍要确认它指回
@@ -1511,6 +1546,17 @@ stage_add_kernelsu() {
   run_ksu_setup() {
     local label="$1" attempt delay rc=1
     for attempt in 1 2 3; do
+      # 预克隆：部分变体的 setup.sh 克隆的是慢速镜像且缺关键分支
+      # （SukiSU-Nova/SukiSU-Nova 的 setup.sh 克隆镜像站 shirkneko/SukiSU，
+      # 每轮约 24 分钟且没有 builtin 分支的钉住提交）。先从 GitHub 上游
+      # 全量克隆（全部远端分支），setup.sh 见 KernelSU 目录已存在便跳过
+      # 镜像克隆，其 git pull 与 checkout 都走 GitHub，钉住提交可直接检出。
+      # 预克隆失败不判死刑，回退 setup.sh 自行克隆 + ksu_checkout_expected 补救。
+      if [ -n "${KSU_PRECLONE_URL:-}" ] && [ ! -d "KernelSU/.git" ]; then
+        echo "预克隆 KernelSU（GitHub 上游）：$KSU_PRECLONE_URL"
+        clone_with_retry "$KSU_PRECLONE_URL" KernelSU \
+          || echo "::warning::预克隆失败，回退 setup.sh 自行克隆"
+      fi
       echo "执行 ${label} setup.sh（第 ${attempt}/3 次）..."
       if bash -s "$BRANCH" < /tmp/ksu_setup.sh; then
         if ksu_checkout_expected; then
@@ -1563,7 +1609,12 @@ stage_add_kernelsu() {
     "SukiSU")
       echo "添加 ${KSU_VARIANT}..."
       # 下载后显式校验再执行（不钉 commit，跟随上游 main 分支）
-      KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
+      # 上游 SukiSU-Ultra/SukiSU-Ultra 已改名 SukiSU-Nova/SukiSU-Nova
+      # （旧地址靠 GitHub 重定向仍可用，这里显式写新地址，不依赖重定向）。
+      # 其 setup.sh 克隆的是镜像站而非 GitHub，预克隆与补救直连 GitHub 上游。
+      KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
+      KSU_PRECLONE_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+      KSU_GITHUB_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
       fetch_ksu_setup "$KSU_SETUP" "SukiSU" || return 1
       run_ksu_setup "SukiSU" || return 1
 
@@ -1751,7 +1802,12 @@ stage_add_kernelsu() {
       fi
       echo "添加 ${KSU_VARIANT}..."
       # 下载后显式校验再执行（不钉 commit，跟随上游 main 分支）
-      KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU-Ultra/main/kernel/setup.sh"
+      # 上游 SukiSU-Ultra/SukiSU-Ultra 已改名 SukiSU-Nova/SukiSU-Nova
+      # （旧地址靠 GitHub 重定向仍可用，这里显式写新地址，不依赖重定向）。
+      # 其 setup.sh 克隆的是镜像站而非 GitHub，预克隆与补救直连 GitHub 上游。
+      KSU_SETUP="https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/main/kernel/setup.sh"
+      KSU_PRECLONE_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+      KSU_GITHUB_URL="https://github.com/SukiSU-Nova/SukiSU-Nova.git"
       fetch_ksu_setup "$KSU_SETUP" "SukiSU" || return 1
       run_ksu_setup "SukiSU" || return 1
       ;;
