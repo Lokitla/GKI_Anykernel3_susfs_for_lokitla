@@ -1438,13 +1438,62 @@ stage_add_kernelsu() {
   #      残留目录会让下一次 clone 直接报 "destination path already exists"；
   #   2. 递增等待 15/30 秒并加 0~9 秒随机抖动，避免矩阵任务同秒一起重试；
   #   3. 用尽 3 次后原样报错返回，不掩盖真实失败原因。
+  # setup.sh 是浅克隆后 `git checkout "$BRANCH"`：BRANCH 钉到某个 commit
+  # （如 SukiSU 钉住的 builtin 提交）时，浅克隆里没有该提交的 tree 对象，
+  # checkout 报 "unable to read tree" 后 setup.sh 回退默认分支且仍以 0
+  # 退出，后面的分支自检随即判「分支未生效」整轮失败（beta 验证构建
+  # run 48813273898 即死于此）。这里在 setup 成功后立即复核：HEAD 与
+  # BRANCH 不符就按 BRANCH 单独拉取再检出，拉不到按本轮失败处理，
+  # 由 run_ksu_setup 的重试兜底，用尽仍 fail-closed。
+  # 补救必须在各变体的版本对齐等后续改动之前完成，避免 checkout
+  # 冲掉或误带已修改的文件；后面的分支自检仍是最终防线，不因补救而放宽。
+  ksu_checkout_expected() {
+    local actual_branch actual_head link_target kernel_dir
+    [ -d "KernelSU/.git" ] || return 0
+    actual_branch=$(git -C KernelSU rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+    actual_head=$(git -C KernelSU rev-parse HEAD 2>/dev/null || echo "")
+    if [ "$actual_branch" = "$BRANCH" ] || [[ "$actual_head" == "$BRANCH"* ]]; then
+      return 0
+    fi
+    echo "::warning::KernelSU 未检出期望值 $BRANCH（实际分支=$actual_branch HEAD=$actual_head），尝试按期望值拉取后检出"
+    if [[ "$BRANCH" =~ ^[0-9a-fA-F]{40}$ || "$BRANCH" =~ ^[0-9a-fA-F]{64}$ ]]; then
+      git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" || return 1
+      git -C KernelSU checkout --detach "$BRANCH" || return 1
+    else
+      git -C KernelSU fetch --depth 1 --no-tags origin "$BRANCH" || return 1
+      git -C KernelSU checkout -B "$BRANCH" FETCH_HEAD || return 1
+    fi
+    # checkout 不动 drivers/kernelsu 软链本身，但补救后仍要确认它指回
+    # 本目录的 kernel/，避免软链指向旧检出残留导致编错源码。
+    if [ -L "common/drivers/kernelsu" ]; then
+      link_target=$(readlink -f "common/drivers/kernelsu" 2>/dev/null || echo "")
+      kernel_dir=$(readlink -f "KernelSU/kernel" 2>/dev/null || echo "")
+      if [ -z "$link_target" ] || [ "$link_target" != "$kernel_dir" ]; then
+        echo "::error::drivers/kernelsu 软链未指向 KernelSU/kernel（实际: ${link_target:-无法解析}），拒绝继续"
+        return 1
+      fi
+    fi
+    actual_branch=$(git -C KernelSU rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+    actual_head=$(git -C KernelSU rev-parse HEAD 2>/dev/null || echo "")
+    if [ "$actual_branch" != "$BRANCH" ] && [[ "$actual_head" != "$BRANCH"* ]]; then
+      echo "::error::KernelSU 补救检出后仍未生效：期望 $BRANCH，实际分支=$actual_branch HEAD=$actual_head"
+      return 1
+    fi
+    echo "KernelSU 已补救检出期望值 $BRANCH（HEAD=${actual_head:0:9}）"
+    return 0
+  }
+
   # 用法: run_ksu_setup <变体标签>（setup.sh 已下载到 /tmp/ksu_setup.sh）
   run_ksu_setup() {
     local label="$1" attempt delay rc=1
     for attempt in 1 2 3; do
       echo "执行 ${label} setup.sh（第 ${attempt}/3 次）..."
       if bash -s "$BRANCH" < /tmp/ksu_setup.sh; then
-        return 0
+        if ksu_checkout_expected; then
+          return 0
+        fi
+        rc=1
+        echo "::warning::${label} setup.sh 完成但期望检出补救失败，按本轮失败处理"
       else
         rc=$?
       fi
