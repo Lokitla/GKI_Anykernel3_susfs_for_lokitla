@@ -1,0 +1,158 @@
+# =============================================================================
+# marble 自用构建自动更新：BakaSU 上游更新检测 → 自动触发固定 5.10.236 构建
+# -----------------------------------------------------------------------------
+# 背景：Auto_Trigger_BakaSU.yml 的定时日程默认跑「全部版本」矩阵，marble
+# 自用构建（build-236-marble.yml）只在手动把 build_scope 选成「固定
+# 5.10.236」时才跑，定时不会自动构建。本 workflow 补上这条自动线：
+# 每三天检测 Baka-SU/BakaSU main 是否有新提交，有则自动 dispatch
+# build-236-marble.yml（参数全部写死在该文件里，载荷只需 ref）。
+#
+# 基线分支用独立的 sha-bakasu-marble，不与 Auto_Trigger_BakaSU.yml 共用
+# sha-bakasu：两条线共用同一基线时，先跑的那条回写新提交号后，另一条会
+# 判为「无新提交」而漏建。独立基线各记各的，互不影响。
+#
+# 日程与 Auto_Trigger_BakaSU.yml（UTC 00:00）错开 30 分钟，避免两路同时
+# 抢 Actions 并发配额；与 Auto_Trigger_SukiSU.yml（UTC 12:00）也不重叠。
+#
+# 不设 SUSFS 闸门：marble 配置不启用 SUSFS，上游 SUSFS 挂起与本构建无关，
+# 套闸门只会无谓阻塞。BakaSU 本体若出问题，构建失败会在 Actions 里可见。
+#
+# 首次运行：sha-bakasu-marble 基线分支尚不存在，会视为「检测到新提交」并
+# 立刻触发一轮 marble 构建，同时建立基线。只想建立基线不构建的话，先手动
+# 跑一次并把 build 选成「不构建」。
+#
+# 注意：build-236-marble.yml 被本文件与 Auto_Trigger_BakaSU.yml 的
+# TARGET_WF 硬引用，改名或删除前必须同步改两处，否则 dispatch 会 404。
+# =============================================================================
+name: Auto Trigger Marble Build on BakaSU Update
+
+on:
+  schedule:
+    # 每三天 UTC 00:30 检查一次（Auto_Trigger_BakaSU 为 UTC 00:00，错开半小时）。
+    - cron: '30 0 */3 * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 忽略「是否有新提交」，强制触发一次 marble 构建
+        type: boolean
+        default: false
+      build:
+        description: 检测到更新后是否构建
+        type: choice
+        default: 构建
+        options:
+          - 构建
+          - 不构建
+
+# 写：回写 sha-bakasu-marble 基线分支；actions：dispatch 触发 marble 构建
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-trigger-marble
+  cancel-in-progress: false
+
+jobs:
+  check-and-trigger:
+    runs-on: ubuntu-24.04
+    # 仓库所有者白名单：与 Auto_Trigger_BakaSU.yml 保持一致
+    if: contains(fromJSON('["zzh20188", "elysias123", "Lokitla"]'), github.repository_owner)
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: 获取 BakaSU 最新提交号
+        id: get_sha
+        run: |
+          set -euo pipefail
+          LATEST_SHA=$(curl -fsSL https://api.github.com/repos/Baka-SU/BakaSU/commits/main | jq -r '.sha')
+          if [[ -z "$LATEST_SHA" || "$LATEST_SHA" == "null" ]]; then
+            echo "::error::无法获取 BakaSU 最新提交号（API 限流或接口变更），本次跳过"
+            exit 1
+          fi
+          echo "sha=$LATEST_SHA" >> "$GITHUB_OUTPUT"
+          echo "Latest SHA: $LATEST_SHA"
+
+      - name: 读取 sha-bakasu-marble 分支记录的旧提交号
+        id: get_prev_sha
+        env:
+          SHA_BRANCH: sha-bakasu-marble
+        run: |
+          set -euo pipefail
+          PREV_SHA=""
+          if git ls-remote --heads origin "$SHA_BRANCH" | grep -q "$SHA_BRANCH"; then
+            echo "$SHA_BRANCH 分支存在，读取历史记录…"
+            git fetch origin "$SHA_BRANCH:$SHA_BRANCH" || true
+            git checkout "$SHA_BRANCH" || true
+            if [ -f "latest_sha.txt" ]; then
+              PREV_SHA=$(cat latest_sha.txt)
+              echo "Previous SHA found: $PREV_SHA"
+            else
+              echo "$SHA_BRANCH 分支上没有 latest_sha.txt"
+            fi
+          else
+            echo "$SHA_BRANCH 分支尚不存在，视为首次运行"
+          fi
+          echo "prev_sha=$PREV_SHA" >> "$GITHUB_OUTPUT"
+          git checkout "${{ github.ref_name }}" 2>/dev/null || true
+
+      - name: 比对是否有新提交
+        id: compare
+        run: |
+          set -euo pipefail
+          CURR_SHA="${{ steps.get_sha.outputs.sha }}"
+          PREV_SHA="${{ steps.get_prev_sha.outputs.prev_sha }}"
+          FORCE="${{ inputs.force || 'false' }}"
+
+          echo "Current SHA: $CURR_SHA"
+          echo "Previous SHA: ${PREV_SHA:-<none>}"
+
+          if [[ "$FORCE" == "true" ]]; then
+            echo "new_commit=true" >> "$GITHUB_OUTPUT"
+            echo "手动强制触发"
+          elif [[ "$CURR_SHA" != "$PREV_SHA" ]]; then
+            echo "new_commit=true" >> "$GITHUB_OUTPUT"
+            echo "检测到新提交"
+          else
+            echo "new_commit=false" >> "$GITHUB_OUTPUT"
+            echo "无新提交"
+          fi
+
+      - name: 回写最新提交号到 sha-bakasu-marble 分支
+        if: steps.compare.outputs.new_commit == 'true'
+        env:
+          SHA_BRANCH: sha-bakasu-marble
+        run: |
+          set -euo pipefail
+          git checkout "$SHA_BRANCH" 2>/dev/null || git checkout --orphan "$SHA_BRANCH"
+          if [ ! -f "latest_sha.txt" ]; then
+            git rm -rf . 2>/dev/null || true
+          fi
+          echo "${{ steps.get_sha.outputs.sha }}" > latest_sha.txt
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add latest_sha.txt
+          git commit -m "chore(sha): 更新 BakaSU 最新提交号为 ${{ steps.get_sha.outputs.sha }}（marble 自动构建基线）" || exit 0
+          git push origin "$SHA_BRANCH"
+
+      - name: 触发 marble 自用构建
+        if: steps.compare.outputs.new_commit == 'true' && inputs.build != '不构建'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # build-236-marble.yml 参数全部写死，载荷只有 ref。
+          # 定时触发时 ref_name 为默认分支 main；手动在 beta 上验证时跟随 beta。
+          jq -n --arg ref "$REF_NAME" '{ ref: $ref }' > /tmp/dispatch.json
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "repos/${{ github.repository }}/actions/workflows/build-236-marble.yml/dispatches" \
+            --input /tmp/dispatch.json
+          echo "已触发 build-236-marble.yml（ref=$REF_NAME）"
