@@ -8,7 +8,7 @@ name: 自用构建-5.10.236（BakaSU / marble）
 #     - zram（LZ4KD）
 #     - 网络增强：IPSet 全类型 + BBR + FQ/FQ_CODEL + IPv6 NAT + 附加拥塞算法
 #     - Re-Kernel（rek）启用
-#     - NoMount 挂载元模块启用
+#     - NoMount 挂载元模块不启用（use_nomount: false）
 #   版本名与构建时间固定为伪装串（见下方 with: 的 version / build_time）。
 #
 # 为什么单独开一个文件、而不是给 kernel-custom.yml 传参：
@@ -92,7 +92,7 @@ jobs:
       use_kpm: "disabled (关闭)"
       use_rekernel: true
       use_net_enhance: true
-      use_nomount: true
+      use_nomount: false
       cve_2026_43499_patch: false
       skip_incompatible: false
       enable_susfs: false
