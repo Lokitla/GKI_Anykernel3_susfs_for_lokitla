@@ -101,6 +101,7 @@ jobs:
       droidspaces: "不启用"
       droidspaces_ntsync: false
       artifact_upload_mode: "上传全部"
+      artifact_archive: false
       send_telegram: false
       use_release_cache: true
       manager_commit: ""
@@ -111,4 +112,5 @@ jobs:
     with:
       kernelsu_variant: "BakaSU"
       manager_spoofed: true
+      artifact_archive: false
       manager_commit: ""

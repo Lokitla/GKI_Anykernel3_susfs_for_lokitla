@@ -9,6 +9,11 @@ on:
       kernelsu_variant:
         required: true
         type: string
+      artifact_archive:
+        description: "管理器 APK 是否打包成 artifact zip；false=单文件直传（解包状态下载，文件名不变），仅自用/自定义入口关闭"
+        required: false
+        type: boolean
+        default: true
       manager_spoofed:
         description: "是否一并拉取 Spoofed（伪装官方包名）管理器；关闭则只保留普通管理器"
         required: false
@@ -529,16 +534,18 @@ jobs:
 
       - name: 上传管理器 APK
         if: steps.add_KSU.outcome == 'success'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
+          archive: ${{ inputs.artifact_archive }}
           name: ${{ inputs.kernelsu_variant }}-Manager(${{ env.MANAGER_VERSION || env.KSU_VERSION }})
           path: manager-out/*.apk
           if-no-files-found: warn
 
       - name: 上传 Spoofed 管理器 APK
         if: steps.add_KSU.outcome == 'success' && inputs.manager_spoofed
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
+          archive: ${{ inputs.artifact_archive }}
           name: ${{ inputs.kernelsu_variant }}-Spoofed-Manager(${{ env.MANAGER_VERSION || env.KSU_VERSION }})
           path: manager-out-spoofed/*.apk
           if-no-files-found: warn
