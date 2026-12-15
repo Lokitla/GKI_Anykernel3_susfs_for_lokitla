@@ -103,8 +103,14 @@ jobs:
 
       - name: 安装依赖
         run: |
-          sudo apt-get update
-          sudo apt-get install -y git curl jq
+          MISSING_PKGS=""
+          for cmd in git curl jq; do
+            command -v "$cmd" >/dev/null 2>&1 || MISSING_PKGS="$MISSING_PKGS $cmd"
+          done
+          if [ -n "$MISSING_PKGS" ]; then
+            sudo apt-get update
+            sudo apt-get install -y $MISSING_PKGS
+          fi
 
       # 读取 config/config 里的自定义提交配置，使管理器的版本选取
       # 与内核构建使用相同的 SukiSU 提交。
@@ -146,7 +152,11 @@ jobs:
             git clone https://github.com/KernelSU-Next/KernelSU-Next.git KernelSU
           elif [ "$KSU_VARIANT" == "SukiSU" ]; then
             echo "This is the SukiSU variant"
-            git clone https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU
+            # 适配移植自 LingLuo17/AnyKernel3 988e24f：这里只需要提交
+            # 计数与 fetch 校验，不需要工作树 blob。blob:none 部分克隆
+            # 保留全部提交对象，rev-list 计数口径不变；源仍走 GitHub
+            # 上游 SukiSU-Nova/SukiSU-Nova（旧地址靠重定向，显式写新名）。
+            git clone --filter=blob:none --no-checkout --no-tags https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
           elif [ "$KSU_VARIANT" == "SukiSU(40726)" ]; then
             echo "This is the SukiSU(40726) variant"
             git clone https://github.com/SukiSU-Ultra/SukiSU-Ultra.git KernelSU

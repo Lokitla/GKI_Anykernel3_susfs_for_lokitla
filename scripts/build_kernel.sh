@@ -1553,9 +1553,26 @@ stage_add_kernelsu() {
       # 镜像克隆，其 git pull 与 checkout 都走 GitHub，钉住提交可直接检出。
       # 预克隆失败不判死刑，回退 setup.sh 自行克隆 + ksu_checkout_expected 补救。
       if [ -n "${KSU_PRECLONE_URL:-}" ] && [ ! -d "KernelSU/.git" ]; then
-        echo "预克隆 KernelSU（GitHub 上游）：$KSU_PRECLONE_URL"
-        clone_with_retry "$KSU_PRECLONE_URL" KernelSU \
-          || echo "::warning::预克隆失败，回退 setup.sh 自行克隆"
+        echo "预克隆 KernelSU（GitHub 上游，sparse 部分克隆）：$KSU_PRECLONE_URL"
+        # 适配移植自 LingLuo17/AnyKernel3 988e24f「avoid full clones for
+        # SukiSU-Nova」：只借 sparse 思路，源仍走 GitHub 上游
+        # SukiSU-Nova/SukiSU-Nova，不走其镜像站/Forgejo API。
+        # 用 --filter=blob:none 而非 --depth 浅克隆：全部远端分支的提交
+        # 对象都在，钉住提交可直接检出、ksu_checkout_expected 补救链不变；
+        # 不是 shallow 仓库，kernel/Makefile 编译期 fetch --unshallow
+        # 分支也不会触发。blob 按需拉取，工作树只展开 kernel+uapi
+        # （本仓库对 KernelSU 的引用只在这两个目录内）。
+        # sparse 设置失败不判死刑：清掉目录回退 setup.sh 自行克隆。
+        if clone_with_retry "$KSU_PRECLONE_URL" KernelSU \
+            --filter=blob:none --no-checkout --no-tags; then
+          if ! { git -C KernelSU sparse-checkout init --cone \
+              && git -C KernelSU sparse-checkout set kernel uapi; }; then
+            echo "::warning::sparse-checkout 设置失败，放弃预克隆，回退 setup.sh 自行克隆"
+            rm -rf -- KernelSU || return 1
+          fi
+        else
+          echo "::warning::预克隆失败，回退 setup.sh 自行克隆"
+        fi
       fi
       echo "执行 ${label} setup.sh（第 ${attempt}/3 次）..."
       if bash -s "$BRANCH" < /tmp/ksu_setup.sh; then
@@ -1655,6 +1672,18 @@ stage_add_kernelsu() {
         if [ -f "KernelSU/kernel/kbuild-config/version.mk" ]; then
           sed -i "s/\bDKSU_VERSION=[0-9][0-9]*/DKSU_VERSION=${KSU_VERSION}/" KernelSU/kernel/kbuild-config/version.mk
         fi
+
+        # 编译期禁止 fetch --unshallow（适配移植自 LingLuo17/AnyKernel3
+        # 988e24f）：版本号已由上面按 main 提交数显式对齐，Kbuild 再去
+        # unshallow 只会白拉全历史、拖慢甚至卡住编译。只删上游 Makefile/
+        # version.mk 里的 unshallow 行，本脚本 ksu_checkout_expected 的
+        # 补救链 unshallow 不受影响。
+        for _ksu_mk in KernelSU/kernel/Makefile KernelSU/kernel/kbuild-config/version.mk; do
+          if [ -f "$_ksu_mk" ] && grep -q 'fetch --unshallow' "$_ksu_mk"; then
+            sed -i '/fetch --unshallow/d' "$_ksu_mk"
+            echo "已剥离 $_ksu_mk 的编译期 fetch --unshallow"
+          fi
+        done
 
         # builtin unity 构建的 C 标准钉住 gnu11（移植自
         # LingLuo17/AnyKernel3 1eebc9b）：cflags.mk 在 Clang 19+ 会给
