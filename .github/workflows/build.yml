@@ -116,6 +116,11 @@ permissions:
         required: false
         type: string
         default: 上传全部
+      artifact_archive:
+        description: "AnyKernel3 产物是否打包成 artifact zip；false=单文件直传（解包状态下载，文件名不变），仅自用/自定义入口关闭，编排发布路径保持默认打包"
+        required: false
+        type: boolean
+        default: true
       droidspaces_ntsync:
         required: false
         type: boolean
@@ -456,8 +461,9 @@ jobs:
       # 新增「不上传」模式给 susfs-probe 用：原本这里是「非上传全部即上传」的兜底分支，
       # 若不同时排除 '不上传'，走任何其它值（包括新加的不上传）都会照传一份刷入包。
       if: inputs.artifact_upload_mode != '上传全部' && inputs.artifact_upload_mode != '不上传'
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
+        archive: ${{ inputs.artifact_archive }}
         # stage_prepare_anykernel3 生成的 zip 落在 workspace 根（../$_zip），
         # 不在 AnyKernel3/ 目录内。上传「上传全部」分支已用 '*AnyKernel3.zip' 收集，
         # 此处必须一致，否则 zip 生成后被静默丢弃，用户仍拿不到可刷包。
@@ -469,8 +475,9 @@ jobs:
     # 避免下载一个 70MB 的压缩包只为拿 AnyKernel3.zip
     - name: 上传 AnyKernel3 刷入包
       if: inputs.artifact_upload_mode == '上传全部'
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
+        archive: ${{ inputs.artifact_archive }}
         name: ${{ inputs.ksu_variant }}_kernel-${{ env.CONFIG }}${{ env.ARTIFACT_SUFFIX }}-AnyKernel3
         path: '*AnyKernel3.zip'
         if-no-files-found: warn

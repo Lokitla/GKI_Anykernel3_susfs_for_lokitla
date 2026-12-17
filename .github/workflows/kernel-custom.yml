@@ -362,6 +362,7 @@ jobs:
       droidspaces: ${{ inputs.droidspaces || '不启用' }}
       droidspaces_ntsync: ${{ inputs.droidspaces_ntsync || false }}
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+      artifact_archive: false
       send_telegram: ${{ inputs.send_telegram || false }}
       use_release_cache: ${{ inputs.use_release_cache || false }}
       manager_commit: ${{ inputs.manager_commit }}
@@ -371,4 +372,5 @@ jobs:
     with:
       kernelsu_variant: ${{ inputs.kernelsu_variant }}
       manager_spoofed: true
+      artifact_archive: false
       manager_commit: ${{ inputs.manager_commit }}
