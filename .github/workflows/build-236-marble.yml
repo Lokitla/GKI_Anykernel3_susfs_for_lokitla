@@ -57,6 +57,9 @@ name: 自用构建-5.10.236（BakaSU / marble）
 
 on:
   workflow_dispatch:
+  # 每天北京时间 12:00 自动构建（GitHub schedule 用 UTC；仅默认分支 main 生效）
+  schedule:
+    - cron: '0 4 * * *'
 
 permissions:
   contents: write
