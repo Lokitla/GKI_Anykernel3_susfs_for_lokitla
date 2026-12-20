@@ -3948,6 +3948,10 @@ run_config_susfs() {
         perl -0pi -e "s/(^config ${sym}\b[^\n]*\n(?:[^\n]*\n)*?\s*)default y\b/\${1}default n/m" "$ksu_kconfig"
       done
       echo "SUSFS 已关闭：KSU_SUSFS* 已写 not set 且驱动 Kconfig default 改为 n（抵消 default y 与 savedefconfig 洗除）"
+      # builtin 侧 priority-uid-filter 调用无条件，SUSFS 关时同样要摘
+      if [ -f "$WORKSPACE/scripts/sukisu_compat/trim_priority_filter.sh" ]; then
+        KERNEL_ROOT="$KERNEL_ROOT" bash "$WORKSPACE/scripts/sukisu_compat/trim_priority_filter.sh" KernelSU || return 1
+      fi
     else
       echo "跳过阶段: config_susfs（ENABLE_SUSFS=false 且未找到 KernelSU Kconfig/defconfig）"
     fi
