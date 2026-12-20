@@ -3922,7 +3922,25 @@ run_config_susfs() {
   if [ "$ENABLE_SUSFS" = "true" ]; then
     stage_config_susfs "$@"
   else
-    echo "跳过阶段: config_susfs（条件不满足）"
+    # SukiSU builtin 血统的 kernel/Kconfig 里 KSU_SUSFS 是 default y：
+    # 只"不写 =y"并不能关掉它，olddefconfig 会按默认值打开，于是
+    # kernel_includes.h 在 CONFIG_KSU_SUSFS 下 include <linux/susfs.h>，
+    # 而 SUSFS 头文件并未集成，全变体编译期 fatal error。
+    # 关闭时必须显式写 not set；仅对驱动 Kconfig 真的声明了的符号写，
+    # 未声明的变体（如部分 BakaSU）不硬写，避免 defconfig 校验拒绝。
+    local ksu_kconfig="${KERNEL_ROOT}/KernelSU/kernel/Kconfig" opt name
+    if [ -f "$ksu_kconfig" ] && [ -f "$DEFCONFIG" ]; then
+      for opt in "${SUSFS_CONFIG_OPTIONS[@]}"; do
+        name="${opt%%=*}"
+        if grep -qE "^[[:space:]]*(menuconfig|config)[[:space:]]+${name}([[:space:]]|$)" "$ksu_kconfig"; then
+          sed -i "/^[[:space:]]*${name}=/d; /^[[:space:]]*# ${name} is not set$/d" "$DEFCONFIG"
+          echo "# ${name} is not set" >> "$DEFCONFIG"
+        fi
+      done
+      echo "SUSFS 已关闭：已对驱动声明的 KSU_SUSFS* 符号显式写 not set（抵消 Kconfig default y）"
+    else
+      echo "跳过阶段: config_susfs（ENABLE_SUSFS=false 且未找到 KernelSU Kconfig/defconfig）"
+    fi
   fi
 }
 
