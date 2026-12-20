@@ -42,8 +42,9 @@ for _h in "$BASE/common/include/linux/susfs.h" "$BASE/include/linux/susfs.h"; do
 done
 
 if [ -z "$SUSFS_HDR" ]; then
-  echo "未找到目标内核的 include/linux/susfs.h（SUSFS 未落地？），跳过 priority-uid-filter 裁剪"
-  exit 0
+  # SUSFS 关闭时头文件根本不存在，但 builtin 侧调用是无条件的，
+  # 同样会 implicit declaration。无头 = 无 API，继续裁剪而非跳过。
+  echo "未找到 include/linux/susfs.h（SUSFS 未集成），按无 priority uid filter API 处理，继续裁剪"
 fi
 
 if grep -q 'susfs_parse_priority_app_strings' "$SUSFS_HDR"; then

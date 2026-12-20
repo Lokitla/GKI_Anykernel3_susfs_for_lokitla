@@ -3922,7 +3922,39 @@ run_config_susfs() {
   if [ "$ENABLE_SUSFS" = "true" ]; then
     stage_config_susfs "$@"
   else
-    echo "跳过阶段: config_susfs（条件不满足）"
+    # SukiSU builtin 血统的 kernel/Kconfig 里 KSU_SUSFS 是 default y：
+    # 只"不写 =y"并不能关掉它，olddefconfig 会按默认值打开，于是
+    # kernel_includes.h 在 CONFIG_KSU_SUSFS 下 include <linux/susfs.h>，
+    # 而 SUSFS 头文件并未集成，全变体编译期 fatal error。
+    # 关闭时必须显式写 not set；仅对驱动 Kconfig 真的声明了的符号写，
+    # 未声明的变体（如部分 BakaSU）不硬写，避免 defconfig 校验拒绝。
+    local ksu_kconfig="${KERNEL_ROOT}/KernelSU/kernel/Kconfig" opt name sym
+    if [ -f "$ksu_kconfig" ] && [ -f "$DEFCONFIG" ]; then
+      for opt in "${SUSFS_CONFIG_OPTIONS[@]}"; do
+        name="${opt%%=*}"          # defconfig 形式: CONFIG_KSU_SUSFS
+        sym="${name#CONFIG_}"      # Kconfig 声明形式: KSU_SUSFS
+        if grep -qE "^[[:space:]]*(menuconfig|config)[[:space:]]+${sym}([[:space:]]|$)" "$ksu_kconfig"; then
+          sed -i "/^[[:space:]]*${name}=/d; /^[[:space:]]*# ${name} is not set$/d" "$DEFCONFIG"
+          echo "# ${name} is not set" >> "$DEFCONFIG"
+        fi
+      done
+      # 光写 not set 不够：GKI build.sh 的 savedefconfig 往返会把
+      # 「default y 符号的 not set」洗掉，下一遍 olddefconfig 又按默认打开
+      # （实测 run 50608239515 仍报 linux/susfs.h not found）。
+      # 因此同时把驱动 Kconfig 里这些符号的 default y 改为 default n，
+      # 让关闭成为默认值本身，往返后依然关闭。
+      for opt in "${SUSFS_CONFIG_OPTIONS[@]}"; do
+        name="${opt%%=*}"; sym="${name#CONFIG_}"
+        perl -0pi -e "s/(^config ${sym}\b[^\n]*\n(?:[^\n]*\n)*?\s*)default y\b/\${1}default n/m" "$ksu_kconfig"
+      done
+      echo "SUSFS 已关闭：KSU_SUSFS* 已写 not set 且驱动 Kconfig default 改为 n（抵消 default y 与 savedefconfig 洗除）"
+      # builtin 侧 priority-uid-filter 调用无条件，SUSFS 关时同样要摘
+      if [ -f "$WORKSPACE/scripts/sukisu_compat/trim_priority_filter.sh" ]; then
+        KERNEL_ROOT="$KERNEL_ROOT" bash "$WORKSPACE/scripts/sukisu_compat/trim_priority_filter.sh" KernelSU || return 1
+      fi
+    else
+      echo "跳过阶段: config_susfs（ENABLE_SUSFS=false 且未找到 KernelSU Kconfig/defconfig）"
+    fi
   fi
 }
 
