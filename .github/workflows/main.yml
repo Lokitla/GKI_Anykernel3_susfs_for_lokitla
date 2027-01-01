@@ -1071,14 +1071,22 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          # --verify-tag：--target 传 SHA 时 gh 会自行创建 tag，若 NEW_TAG 已存在
-          # （并发或重跑）行为随 gh 版本而异；显式校验 tag 已存在则直接失败，
-          # 而不是静默把产物挂到别人的 Release 上。
+          # 不能加 --verify-tag：它要求 tag 预先存在，不存在就中止；而 NEW_TAG
+          # 是上面按 -rN+1 新算出来的，本就不该存在，靠 --target "$GITHUB_SHA"
+          # 让 gh 创建 Release 时一并建 tag。原意是防并发/重跑时把产物挂到
+          # 已有 Release 上，改用显式预检：tag 或 Release 已存在则直接失败。
+          if gh api "repos/$REPO_OWNER/$REPO_NAME/git/ref/tags/$NEW_TAG" >/dev/null 2>&1; then
+            echo "::error::tag $NEW_TAG 已存在（并发或重跑），中止以免产物挂到已有 Release 上"
+            exit 1
+          fi
+          if gh release view "$NEW_TAG" --repo "$REPO_OWNER/$REPO_NAME" >/dev/null 2>&1; then
+            echo "::error::Release $NEW_TAG 已存在（并发或重跑），中止以免覆盖已有发布"
+            exit 1
+          fi
           gh release create "$NEW_TAG" \
             --title "$RELEASE_NAME" \
             --notes-file release_body.md \
             --target "$GITHUB_SHA" \
-            --verify-tag \
             $PRERELEASE_FLAG
 
       # ==================== 上传管理器和模块 ====================
