@@ -107,10 +107,11 @@ jobs:
         id: get_sha
         run: |
           set -euo pipefail
-          LATEST_SHA=$(curl -fsSL https://api.github.com/repos/Baka-SU/BakaSU/commits/main | jq -r '.sha')
-          # API 限流或仓库改名时会拿到空值/null，这时宁可不触发，也不要带着空提交号去构建
+          # 不走未鉴权 GitHub API：runner 共享 IP 额度常被打满（2027-01-02 凌晨 403 实锤），ls-remote 不吃 API 限流
+          LATEST_SHA=$(git ls-remote https://github.com/Baka-SU/BakaSU.git refs/heads/main | cut -f1)
+          # 仓库改名/分支不存在时会拿到空值，这时宁可不触发，也不要带着空提交号去构建
           if [[ -z "$LATEST_SHA" || "$LATEST_SHA" == "null" ]]; then
-            echo "::error::无法获取 BakaSU 最新提交号（API 限流或接口变更），本次跳过"
+            echo "::error::无法获取 BakaSU 最新提交号（上游仓库或 main 分支异常），本次跳过"
             exit 1
           fi
           echo "sha=$LATEST_SHA" >> "$GITHUB_OUTPUT"
